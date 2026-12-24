@@ -1,0 +1,15 @@
+name: Build NRO
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the Switch 2 devkit image
+        run: docker build -t ounce-devkit https://github.com/ouncebrew/ounce-devkit.git
+      - name: Compile
+        run: docker run --rm -v "$PWD:/build/oot" -w /build/oot ounce-devkit make
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oot-editor-nro
+          path: oot-editor.nro
