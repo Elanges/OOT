@@ -1,18 +1,12 @@
 # OOT save editor for Switch 2 (NRO source)
 
-A partial C port of OOT SW2SE 1.1.0 (MIT, see LICENSE). **Not yet compiled for the
-console or run on one.** The save logic was tested on a PC with synthetic saves only.
+A partial C port of OOT SW2SE 1.1.0 (MIT, see LICENSE). It compiles, but has
+**not been run on a console**. The save logic was tested on a PC with synthetic saves only.
 
-## Build (pick one)
+## Download
 
-GitHub, nothing to install: create a repository, upload these files (including
-`.github`), open Actions, run "Build NRO", download the `oot-editor-nro` artifact.
-
-Docker on your PC:
-
-    git clone https://github.com/ouncebrew/ounce-devkit
-    docker build -t ounce-devkit ounce-devkit
-    docker run --rm -v "$PWD:/build/oot" -w /build/oot ounce-devkit make
+Get `oot-editor.nro` from this repository's Releases page. Each push to `main`
+builds and publishes a new pre-release.
 
 ## Run
 
