@@ -13,15 +13,19 @@ builds and publishes a new pre-release.
 1. Back up your save with another tool first.
 2. Copy `oot-editor.nro` to `/switch/` on the microSD card.
 3. With kaiHEN running, open hbmenu through a game other than Ocarina of Time.
-4. Pick the user and slot, edit, press A to save.
+4. Pick the user. The newest save slot opens. Edit, then press A to save.
+
+Controls: L/R tabs, Up/Down select, Left/Right -/+1, ZL/ZR -/+10, Y max, X reset,
+A save, + quit. Buttons can also be tapped.
 
 Before writing, the original files are copied to `/switch/oot-editor/backup/`.
 
 ## Included
 
-Rupees, hearts, max hearts, magic, ammo and other counts, small keys.
+Overview with screenshot, rupees, hearts, max hearts, magic, ammo and other counts,
+small keys.
 
 ## Not included
 
 Adding or removing items, bottles, bag and wallet upgrades, flags, language,
-checklist, ZIP export, newest-slot detection. Use the original editor for these.
+checklist, ZIP export. Use the original editor for these.

@@ -137,3 +137,64 @@ const char *values_write(Save *p, Save *c, const Values *before, const Values *a
     }
     return NULL;
 }
+
+/* Spiritual Stones and Medallions. */
+static const uint32_t rewards[] = { 0x5CE254A6, 0x692D57CB, 0x235C7D9A, 0x204D2063, 0x0C7A5FD0, 0x0151A68F, 0x7D69AD47, 0xCBD1E58C, 0xB8E3BF45 };
+
+static int get_or(const Save *s, uint32_t hash, int fallback) {
+    int v;
+    return get(s, hash, &v) ? v : fallback;
+}
+
+void slot_info(const Save *p, const Save *c, SlotInfo *out) {
+    memset(out, 0, sizeof *out);
+    if (!save_check(c)) {
+        out->year = get_or(c, 0x9811A3F7u, 0);
+        out->month = get_or(c, 0xDFD840D3u, 0);
+        out->day = get_or(c, 0xBD46F485u, 0);
+        out->hour = get_or(c, 0x23F3D75Eu, -1);
+        out->minute = get_or(c, 0x27853BF7u, -1);
+        out->second = get_or(c, 0x5EE50BEDu, 0);
+        out->autosave = get_or(c, 0x25F03CAAu, 0) != 0;
+        out->valid = out->year >= 1980 && out->year <= 2107 && out->month >= 1 && out->month <= 12 &&
+            out->day >= 1 && out->day <= 31 && out->hour >= 0 && out->hour <= 23 &&
+            out->minute >= 0 && out->minute <= 59 && out->second >= 0 && out->second <= 59;
+        out->hearts = get_or(c, 0x1E55ECC5u, 0);
+        out->max_hearts = get_or(c, 0x74BD05D0u, 0);
+        out->rupees = get_or(c, 0xA9557547u, 0);
+    }
+    if (!save_check(p)) {
+        for (size_t i = 0; i < sizeof rewards / sizeof rewards[0]; i++)
+            out->rewards += get_or(p, rewards[i], 0) > 0;
+        int off = get_or(p, 0x1D6189DAu, 0);
+        if (off >= (int)p->header_end && (size_t)off + 64 <= p->size)
+            memcpy(out->area, p->data + off, 63);
+    }
+}
+
+const uint8_t *caption_jpeg(const Save *c, size_t *size) {
+    if (save_check(c)) return NULL;
+    size_t at = find(c, 0x63696A32u);
+    if (!at) return NULL;
+    size_t off = rd32(c->data + at);
+    if (off < c->header_end || off > c->size - 4) return NULL;
+    size_t n = rd32(c->data + off);
+    if (n < 4 || n > c->size - off - 4 || c->data[off + 4] != 0xFF || c->data[off + 5] != 0xD8)
+        return NULL;
+    *size = n;
+    return c->data + off + 4;
+}
+
+/* Newest valid in-game save time; ties go to the lower slot number. */
+int newest_slot(const SlotInfo info[6], const bool present[6]) {
+    int best = -1;
+    long long best_time = -1;
+    for (int i = 0; i < 6; i++) {
+        if (!present[i]) continue;
+        const SlotInfo *s = &info[i];
+        long long t = !s->valid ? 0 : s->year * 10000000000LL + s->month * 100000000LL +
+            s->day * 1000000LL + s->hour * 10000LL + s->minute * 100LL + s->second;
+        if (t > best_time) { best = i; best_time = t; }
+    }
+    return best;
+}

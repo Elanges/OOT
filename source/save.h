@@ -21,6 +21,18 @@ typedef struct {
     bool locked[F_COUNT];
 } Values;
 
+/* Read-only details for the overview screen. */
+typedef struct {
+    bool valid, autosave;
+    int year, month, day, hour, minute, second;
+    int hearts, max_hearts, rupees, rewards;
+    char area[64];
+} SlotInfo;
+
+void slot_info(const Save *progress, const Save *caption, SlotInfo *out);
+/* The screenshot stored in caption.sav, or NULL. */
+const uint8_t *caption_jpeg(const Save *caption, size_t *size);
+int newest_slot(const SlotInfo info[6], const bool present[6]);
 const char *field_name(Field f);
 int field_step(Field f);
 /* All of these return NULL on success, otherwise the reason. */

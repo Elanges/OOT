@@ -1,0 +1,4 @@
+Text in the interface is drawn with glyphs rendered from the Inter typeface.
+Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
+The Inter font is licensed under the SIL Open Font License, Version 1.1:
+https://openfontlicense.org

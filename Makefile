@@ -14,13 +14,13 @@ ifneq ($(BUILD),$(notdir $(CURDIR)))
 export OUTPUT  := $(CURDIR)/$(TARGET)
 export VPATH   := $(CURDIR)/source
 export DEPSDIR := $(CURDIR)/$(BUILD)
-export OFILES  := main.o save.o
+export OFILES  := main.o save.o ui.o
 export LD      := $(CC)
-export INCLUDE := -I$(CURDIR)/source -I$(LIBNX)/include
-export LIBPATHS := -L$(LIBNX)/lib
+export INCLUDE := -I$(CURDIR)/source -I$(LIBNX)/include -I$(PORTLIBS)/include
+export LIBPATHS := -L$(PORTLIBS)/lib -L$(LIBNX)/lib
 export APP_TITLE := OOT Save Editor
 export APP_AUTHOR := Port of OOT SW2SE by Traiver and contributors
-export APP_VERSION := 0.1.0
+export APP_VERSION := 0.2.0
 export NROFLAGS = --nacp=$(OUTPUT).nacp
 
 .PHONY: all clean
@@ -34,6 +34,6 @@ all: $(OUTPUT).nro
 $(OUTPUT).nro: $(OUTPUT).elf $(OUTPUT).nacp
 $(OUTPUT).elf: $(OFILES)
 $(OFILES): CFLAGS += $(INCLUDE)
-LIBS := -lnx
+LIBS := -ljpeg -lnx
 -include $(DEPSDIR)/*.d
 endif

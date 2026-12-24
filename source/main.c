@@ -1,5 +1,4 @@
 /* OOT save editor for Switch 2 (kaiHEN, libounce). */
-#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,22 +6,19 @@
 #include <time.h>
 #include <switch.h>
 #include "save.h"
+#include "ui.h"
 
 #define TITLE_ID 0x0400486024DEC000ULL
 #define SAVE_DEV "save"
 #define BACKUP_DIR "sdmc:/switch/oot-editor/backup"
 
-static PadState pad;
-
-static u64 wait_key(void) {
-    while (appletMainLoop()) {
-        padUpdate(&pad);
-        u64 down = padGetButtonsDown(&pad);
-        consoleUpdate(NULL);
-        if (down) return down;
-    }
-    return HidNpadButton_Plus;
-}
+static App app;
+static Save progress, caption;   /* the loaded slot */
+static AccountUid uids[ACC_USER_LIST_SIZE];
+static s32 users, user = -1;
+static bool mounted, quit;
+/* Where to go once unsaved changes are discarded: a slot, or -1 to quit. */
+static int pending_slot;
 
 static bool load(const char *path, Save *s, u32 header_end) {
     FILE *f = fopen(path, "rb");
@@ -48,148 +44,275 @@ static bool store(const char *path, const char *mode, const Save *s) {
 }
 
 /* Copies the untouched files to the SD card before anything is changed. */
-static bool backup(int slot, const Save *p, const Save *c, char *dir, size_t len) {
+static bool backup(char *dir, size_t len) {
     time_t now = time(NULL);
-    char stamp[32];
+    char stamp[32], path[256];
     strftime(stamp, sizeof stamp, "%Y%m%d_%H%M%S", localtime(&now));
     mkdir("sdmc:/switch", 0777);
     mkdir("sdmc:/switch/oot-editor", 0777);
     mkdir(BACKUP_DIR, 0777);
-    snprintf(dir, len, BACKUP_DIR "/%s_slot_%02d", stamp, slot);
+    snprintf(dir, len, BACKUP_DIR "/%s_slot_%02d", stamp, app.slot);
     if (mkdir(dir, 0777) != 0) return false;
-    char path[256];
     snprintf(path, sizeof path, "%s/progress.sav", dir);
-    if (!store(path, "wb", p)) return false;
+    if (!store(path, "wb", &progress)) return false;
     snprintf(path, sizeof path, "%s/caption.sav", dir);
-    return store(path, "wb", c);
+    return store(path, "wb", &caption);
 }
 
-static void show(const Values *v, int cursor, int slot, const char *msg) {
-    consoleClear();
-    printf("OOT save editor - slot_%02d\n\n", slot);
-    for (int f = 0; f < F_COUNT; f++) {
-        printf("%c %-22s ", f == cursor ? '>' : ' ', field_name(f));
-        if (f == F_HEARTS || f == F_MAX_HEARTS) printf("%.2f", v->value[f] / 4.0);
-        else if (f == F_MAGIC) printf("%.1f", v->value[f] / 10.0);
-        else printf("%d", v->value[f]);
-        printf("%s\n", v->locked[f] ? "  (locked)" : "");
-    }
-    printf("\nUp/Down select  Left/Right -/+1  L/R -/+10  Y max\n");
-    printf("A save  B back  + quit\n%s\n", msg);
-    consoleUpdate(NULL);
+static void paths(int slot, char *p, char *c, size_t n) {
+    snprintf(p, n, SAVE_DEV ":/slot_%02d/progress.sav", slot);
+    snprintf(c, n, SAVE_DEV ":/slot_%02d/caption.sav", slot);
 }
 
-/* Returns true when the user wants to quit the program. */
-static bool edit_slot(int slot) {
-    char pp[64], cp[64], msg[320] = "";
-    snprintf(pp, sizeof pp, SAVE_DEV ":/slot_%02d/progress.sav", slot);
-    snprintf(cp, sizeof cp, SAVE_DEV ":/slot_%02d/caption.sav", slot);
-    Save p = {0}, c = {0};
-    Values before, after;
-    const char *err = NULL;
-    bool quit = false;
-    if (!load(pp, &p, PROGRESS_HEADER) || !load(cp, &c, CAPTION_HEADER)) err = "Cannot read this slot";
-    else err = values_read(&p, &c, &before);
+static void message(const char *title, const char *body) {
+    app.dialog = DLG_MESSAGE;
+    snprintf(app.title, sizeof app.title, "%s", title);
+    snprintf(app.message, sizeof app.message, "%s", body);
+}
+
+static void open_slot(int slot) {
+    char pp[64], cp[64];
+    paths(slot, pp, cp, sizeof pp);
+    free(progress.data);
+    free(caption.data);
+    progress = caption = (Save){0};
+    app.slot = slot;
+    app.loaded = app.has_thumb = false;
+    const char *err = "Cannot read this slot";
+    if (load(pp, &progress, PROGRESS_HEADER) && load(cp, &caption, CAPTION_HEADER))
+        err = values_read(&progress, &caption, &app.before);
     if (err) {
-        printf("\n%s. Press a button.\n", err);
-        wait_key();
-        goto done;
+        message("Cannot open slot", err);
+        return;
     }
-    after = before;
-    int cursor = 0;
-    while (appletMainLoop()) {
-        show(&after, cursor, slot, msg);
-        u64 k = wait_key();
-        if (k & HidNpadButton_Plus) { quit = true; break; }
-        if (k & HidNpadButton_B) break;
-        if (k & HidNpadButton_AnyUp) cursor = (cursor + F_COUNT - 1) % F_COUNT;
-        if (k & HidNpadButton_AnyDown) cursor = (cursor + 1) % F_COUNT;
-
-        int delta = 0;
-        if (k & HidNpadButton_AnyLeft) delta = -1;
-        if (k & HidNpadButton_AnyRight) delta = 1;
-        if (k & HidNpadButton_L) delta = -10;
-        if (k & HidNpadButton_R) delta = 10;
-        if (!after.locked[cursor] && (delta || (k & HidNpadButton_Y))) {
-            int step = cursor == F_MAX_HEARTS ? 4 : field_step(cursor);
-            int max = cursor == F_HEARTS ? after.value[F_MAX_HEARTS] : before.max[cursor];
-            int min = cursor == F_MAX_HEARTS ? 12 : 0;
-            long v = (k & HidNpadButton_Y) ? max : after.value[cursor] + (long)delta * step;
-            if (v > max) v = max;
-            if (v < min) v = min;
-            after.value[cursor] = v;
-            if (after.value[F_HEARTS] > after.value[F_MAX_HEARTS])
-                after.value[F_HEARTS] = after.value[F_MAX_HEARTS];
-            msg[0] = 0;
-        }
-
-        if (k & HidNpadButton_A) {
-            if (!memcmp(before.value, after.value, sizeof before.value)) {
-                snprintf(msg, sizeof msg, "Nothing changed.");
-                continue;
-            }
-            char dir[192];
-            if (!backup(slot, &p, &c, dir, sizeof dir)) {
-                snprintf(msg, sizeof msg, "Backup failed. Save NOT written.");
-                continue;
-            }
-            err = values_write(&p, &c, &before, &after);
-            if (!err && (!store(pp, "r+b", &p) || !store(cp, "r+b", &c))) err = "Write failed";
-            if (!err && R_FAILED(fsdevCommitDevice(SAVE_DEV))) err = "Commit failed";
-            if (err) {
-                /* Uncommitted writes are dropped when the save is unmounted. */
-                printf("\n%s. Nothing committed. Press a button.\n", err);
-                wait_key();
-                break;
-            }
-            before = after;
-            snprintf(msg, sizeof msg, "Saved. Backup: %s", dir);
-        }
-    }
-done:
-    free(p.data);
-    free(c.data);
-    return quit;
+    app.after = app.before;
+    app.loaded = true;
+    size_t n;
+    const uint8_t *jpeg = caption_jpeg(&caption, &n);
+    if (jpeg) ui_load_thumb(&app, jpeg, n);
+    snprintf(app.status, sizeof app.status, "User %d  |  slot_%02d loaded", user + 1, slot);
 }
 
-/* Mounts the game's save for the first console user that has one. */
-static bool mount_save(void) {
-    AccountUid uids[ACC_USER_LIST_SIZE];
-    s32 count = 0;
-    if (R_FAILED(accountListAllUsers(uids, ACC_USER_LIST_SIZE, &count))) return false;
-    for (s32 i = 0; i < count; i++) {
-        if (R_FAILED(fsdevMountSaveData(SAVE_DEV, TITLE_ID, uids[i]))) continue;
-        printf("Save found for user %d of %d. A: use it   B: next\n", i + 1, count);
-        if (wait_key() & HidNpadButton_A) return true;
-        fsdevUnmountDevice(SAVE_DEV);
+static void scan_slots(void) {
+    for (int i = 0; i < 6; i++) {
+        char pp[64], cp[64];
+        Save p = {0}, c = {0};
+        paths(i, pp, cp, sizeof pp);
+        app.present[i] = load(pp, &p, PROGRESS_HEADER) && load(cp, &c, CAPTION_HEADER);
+        if (app.present[i]) slot_info(&p, &c, &app.info[i]);
+        free(p.data);
+        free(c.data);
     }
-    return false;
+    app.newest = newest_slot(app.info, app.present);
+}
+
+/* Offers the next console user that has a save of the game. */
+static void offer_user(void) {
+    if (mounted) fsdevUnmountDevice(SAVE_DEV);
+    mounted = false;
+    for (int tried = 0; tried < users; tried++) {
+        user = (user + 1) % users;
+        if (R_FAILED(fsdevMountSaveData(SAVE_DEV, TITLE_ID, uids[user]))) continue;
+        mounted = true;
+        app.dialog = DLG_USER;
+        snprintf(app.title, sizeof app.title, "Save found");
+        snprintf(app.message, sizeof app.message,
+                 "User %d of %d. Close Ocarina of Time before editing.", user + 1, users);
+        return;
+    }
+    message("No save opened", "Is the game's save on this console? Press + to quit.");
+}
+
+static void write_save(void) {
+    char dir[192], pp[64], cp[64];
+    if (!backup(dir, sizeof dir)) {
+        message("Not saved", "The backup to the SD card failed, so the save was not touched.");
+        return;
+    }
+    paths(app.slot, pp, cp, sizeof pp);
+    const char *err = values_write(&progress, &caption, &app.before, &app.after);
+    if (!err && (!store(pp, "r+b", &progress) || !store(cp, "r+b", &caption))) err = "Write failed";
+    if (!err && R_FAILED(fsdevCommitDevice(SAVE_DEV))) err = "Commit failed";
+    if (err) {
+        /* Remounting drops uncommitted writes. */
+        fsdevUnmountDevice(SAVE_DEV);
+        mounted = R_SUCCEEDED(fsdevMountSaveData(SAVE_DEV, TITLE_ID, uids[user]));
+        open_slot(app.slot);
+        message("Not saved", err);
+        return;
+    }
+    scan_slots();
+    open_slot(app.slot);
+    char body[sizeof app.message];
+    snprintf(body, sizeof body, "Backup of the old files: %.150s", dir);
+    message("Saved", body);
+}
+
+static bool dirty(void) {
+    return app.loaded && memcmp(app.before.value, app.after.value, sizeof app.before.value);
+}
+
+/* Switches slot (or quits when slot is -1), asking first if edits would be lost. */
+static void leave(int slot) {
+    pending_slot = slot;
+    if (dirty()) {
+        app.dialog = DLG_DISCARD;
+        snprintf(app.title, sizeof app.title, "Discard changes?");
+        snprintf(app.message, sizeof app.message, "Your edits to this slot have not been saved.");
+    } else if (slot < 0) quit = true;
+    else open_slot(slot);
+}
+
+static void ask_save(void) {
+    if (!dirty()) { message("Nothing to save", "No values have been changed."); return; }
+    app.dialog = DLG_SAVE;
+    snprintf(app.title, sizeof app.title, "Save changes?");
+    snprintf(app.message, sizeof app.message,
+             "slot_%02d will be backed up to the SD card, then overwritten.", app.slot);
+}
+
+static void change(int f, int delta, bool max) {
+    if (!app.loaded || app.before.locked[f]) return;
+    int step = f == F_MAX_HEARTS ? 4 : field_step(f);
+    int top = f == F_HEARTS ? app.after.value[F_MAX_HEARTS] : app.before.max[f];
+    int low = f == F_MAX_HEARTS ? 12 : 0;
+    long v = max ? top : app.after.value[f] + (long)delta * step;
+    if (v > top) v = top;
+    if (v < low) v = low;
+    app.after.value[f] = v;
+    if (app.after.value[F_HEARTS] > app.after.value[F_MAX_HEARTS])
+        app.after.value[F_HEARTS] = app.after.value[F_MAX_HEARTS];
+}
+
+static void set_tab(int t) {
+    app.tab = (t + TAB_COUNT) % TAB_COUNT;
+    app.cursor = tab_first(app.tab);
+}
+
+static void next_slot(int dir) {
+    for (int i = 1; i < 6; i++) {
+        int s = (app.slot + dir * i + 12) % 6;
+        if (app.present[s]) { leave(s); return; }
+    }
+}
+
+static void dialog_answer(bool ok) {
+    Dialog d = app.dialog;
+    app.dialog = DLG_NONE;
+    if (d == DLG_USER) {
+        if (!ok) { offer_user(); return; }
+        scan_slots();
+        if (app.newest < 0) message("No save slots", "This user's save has no readable slot.");
+        else open_slot(app.newest);
+    } else if (ok && d == DLG_SAVE) write_save();
+    else if (ok && d == DLG_DISCARD) {
+        if (pending_slot < 0) quit = true;
+        else open_slot(pending_slot);
+    }
+}
+
+static void press(u64 k) {
+    if (app.dialog != DLG_NONE) {
+        if (k & HidNpadButton_A) dialog_answer(true);
+        else if (k & HidNpadButton_B) dialog_answer(false);
+        else if (k & HidNpadButton_Plus) quit = true;
+        return;
+    }
+    if (k & HidNpadButton_Plus) leave(-1);
+    else if (k & HidNpadButton_A) ask_save();
+    else if (k & HidNpadButton_L) set_tab(app.tab - 1);
+    else if (k & HidNpadButton_R) set_tab(app.tab + 1);
+    else if (app.tab == TAB_OVERVIEW) {
+        if (k & HidNpadButton_AnyLeft) next_slot(-1);
+        if (k & HidNpadButton_AnyRight) next_slot(1);
+    } else {
+        int first = tab_first(app.tab), n = tab_count(app.tab);
+        if (k & HidNpadButton_AnyUp) app.cursor = first + (app.cursor - first + n - 1) % n;
+        if (k & HidNpadButton_AnyDown) app.cursor = first + (app.cursor - first + 1) % n;
+        if (k & HidNpadButton_AnyLeft) change(app.cursor, -1, false);
+        if (k & HidNpadButton_AnyRight) change(app.cursor, 1, false);
+        if (k & HidNpadButton_ZL) change(app.cursor, -10, false);
+        if (k & HidNpadButton_ZR) change(app.cursor, 10, false);
+        if (k & HidNpadButton_Y) change(app.cursor, 0, true);
+        if ((k & HidNpadButton_X) && app.loaded) {
+            app.after.value[app.cursor] = app.before.value[app.cursor];
+            if (app.after.value[F_HEARTS] > app.after.value[F_MAX_HEARTS])
+                app.after.value[F_HEARTS] = app.after.value[F_MAX_HEARTS];
+        }
+    }
+}
+
+static void tap(int x, int y) {
+    Hit h = ui_hit(&app, x, y);
+    switch (h.kind) {
+    case HIT_TAB:    set_tab(h.arg); break;
+    case HIT_SLOT:   if (h.arg != app.slot) leave(h.arg); break;
+    case HIT_SAVE:   ask_save(); break;
+    case HIT_SELECT: app.cursor = h.arg; break;
+    case HIT_MINUS:  app.cursor = h.arg; change(h.arg, -1, false); break;
+    case HIT_PLUS:   app.cursor = h.arg; change(h.arg, 1, false); break;
+    case HIT_MAX:    app.cursor = h.arg; change(h.arg, 0, true); break;
+    case HIT_OK:     dialog_answer(true); break;
+    case HIT_CANCEL: dialog_answer(false); break;
+    default: break;
+    }
 }
 
 int main(void) {
-    consoleInit(NULL);
+    static u32 canvas[SCREEN_W * SCREEN_H];
+    Framebuffer fb;
+    if (R_FAILED(framebufferCreate(&fb, nwindowGetDefault(), SCREEN_W, SCREEN_H, PIXEL_FORMAT_RGBA_8888, 2)))
+        return 1;
+    if (R_FAILED(framebufferMakeLinear(&fb))) {
+        framebufferClose(&fb);
+        return 1;
+    }
+    PadState pad;
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&pad);
+    hidSetTouchScreenOutputRanges(SCREEN_W, SCREEN_H);  /* ignored if unsupported */
+    hidInitializeTouchScreen();
 
     bool account = R_SUCCEEDED(accountInitialize(AccountServiceType_System));
-    if (!account || !mount_save()) {
-        printf("\nNo save opened. Is the game's save on this console?\nPress a button.\n");
-        wait_key();
-    } else {
-        int slot = 0;
-        while (appletMainLoop()) {
-            consoleClear();
-            printf("Close the game first.\n\nSlot: < slot_%02d >\n\n", slot);
-            printf("Left/Right choose  A open  + quit\n");
-            u64 k = wait_key();
-            if (k & HidNpadButton_Plus) break;
-            if (k & HidNpadButton_AnyLeft) slot = (slot + 5) % 6;
-            if (k & HidNpadButton_AnyRight) slot = (slot + 1) % 6;
-            if ((k & HidNpadButton_A) && edit_slot(slot)) break;
+    app.newest = -1;
+    app.cursor = F_RUPEES;
+    if (account && R_SUCCEEDED(accountListAllUsers(uids, ACC_USER_LIST_SIZE, &users))) offer_user();
+    else message("No save opened", "The console's user list is unavailable. Press + to quit.");
+
+    bool touching = false;
+    int redraw = 2;  /* one for each framebuffer */
+    while (!quit && appletMainLoop()) {
+        padUpdate(&pad);
+        u64 down = padGetButtonsDown(&pad);
+        if (down) { press(down); redraw = 2; }
+
+        HidTouchScreenState touch = {0};
+        hidGetTouchScreenStates(&touch, 1);
+        if (touch.count && !touching) {
+            tap(touch.touches[0].x, touch.touches[0].y);
+            redraw = 2;
         }
-        fsdevUnmountDevice(SAVE_DEV);
+        touching = touch.count > 0;
+
+        if (!redraw) {
+            svcSleepThread(16000000);
+            continue;
+        }
+        redraw--;
+        ui_draw(&app, canvas);
+        u32 stride;
+        u8 *out = framebufferBegin(&fb, &stride);
+        if (out) {
+            for (int y = 0; y < SCREEN_H; y++)
+                memcpy(out + y * stride, &canvas[y * SCREEN_W], SCREEN_W * 4);
+            framebufferEnd(&fb);
+        }
     }
+
+    free(progress.data);
+    free(caption.data);
+    if (mounted) fsdevUnmountDevice(SAVE_DEV);
     if (account) accountExit();
-    consoleExit(NULL);
+    framebufferClose(&fb);
     return 0;
 }
