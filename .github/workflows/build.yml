@@ -8,9 +8,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build the Switch 2 devkit image
-        run: docker build -t ounce-devkit https://github.com/ouncebrew/ounce-devkit.git
+        run: |
+          git clone --depth 1 https://github.com/ouncebrew/ounce-devkit.git ../ounce-devkit
+          cd ../ounce-devkit
+          if ! docker build -t ounce-devkit .; then
+            echo "::warning::devkitPro's package server failed; using the compiler already in the base image"
+            # Drop the toolchain update and devkitPro's repositories; [ounce] is still used.
+            sed -i '/^RUN dkp-pacman -Sy/,/--version/c\RUN sed -i "/^\\[dkp-/,/^Server/d" /opt/devkitpro/pacman/etc/pacman.conf' Dockerfile
+            docker build -t ounce-devkit .
+          fi
       - name: Compile
-        run: docker run --rm -v "$PWD:/build/oot" -w /build/oot ounce-devkit sh -c "dkp-pacman -Sy --noconfirm switch-libjpeg-turbo && make && make -C cheat/hearts"
+        run: docker run --rm -v "$PWD:/build/oot" -w /build/oot ounce-devkit sh -c "(dkp-pacman -Q switch-libjpeg-turbo || dkp-pacman -Sy --noconfirm switch-libjpeg-turbo) && make && make -C cheat/hearts"
       - name: Check and pack the hearts module
         run: |
           docker run --rm -v "$PWD:/build/oot" -w /build/oot/cheat/hearts ounce-devkit sh -c '
