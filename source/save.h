@@ -35,6 +35,8 @@ const uint8_t *caption_jpeg(const Save *caption, size_t *size);
 int newest_slot(const SlotInfo info[6], const bool present[6]);
 const char *field_name(Field f);
 int field_step(Field f);
+bool save_get(const Save *s, uint32_t hash, int *out);
+bool save_put(Save *s, uint32_t hash, int v);
 /* All of these return NULL on success, otherwise the reason. */
 const char *save_check(const Save *s);
 const char *values_read(const Save *progress, const Save *caption, Values *out);

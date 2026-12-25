@@ -86,6 +86,8 @@ static void open_slot(int slot) {
         return;
     }
     app.after = app.before;
+    extras_read(&progress, &app.extra_before);
+    app.extra_after = app.extra_before;
     app.loaded = true;
     size_t n;
     const uint8_t *jpeg = caption_jpeg(&caption, &n);
@@ -131,6 +133,7 @@ static void write_save(void) {
     }
     paths(app.slot, pp, cp, sizeof pp);
     const char *err = values_write(&progress, &caption, &app.before, &app.after);
+    if (!err) err = extras_write(&progress, &app.extra_before, &app.extra_after);
     if (!err && (!store(pp, "r+b", &progress) || !store(cp, "r+b", &caption))) err = "Write failed";
     if (!err && R_FAILED(fsdevCommitDevice(SAVE_DEV))) err = "Commit failed";
     if (err) {
@@ -148,9 +151,7 @@ static void write_save(void) {
     message("Saved", body);
 }
 
-static bool dirty(void) {
-    return app.loaded && memcmp(app.before.value, app.after.value, sizeof app.before.value);
-}
+static bool dirty(void) { return app_changes(&app) > 0; }
 
 /* Switches slot (or quits when slot is -1), asking first if edits would be lost. */
 static void leave(int slot) {
@@ -168,7 +169,8 @@ static void ask_save(void) {
     app.dialog = DLG_SAVE;
     snprintf(app.title, sizeof app.title, "Save changes?");
     snprintf(app.message, sizeof app.message,
-             "slot_%02d will be backed up to the SD card, then overwritten.", app.slot);
+             "%d change(s). slot_%02d will be backed up to the SD card, then overwritten.",
+             app_changes(&app), app.slot);
 }
 
 static void change(int f, int delta, bool max) {
@@ -182,6 +184,50 @@ static void change(int f, int delta, bool max) {
     app.after.value[f] = v;
     if (app.after.value[F_HEARTS] > app.after.value[F_MAX_HEARTS])
         app.after.value[F_HEARTS] = app.after.value[F_MAX_HEARTS];
+}
+
+static void toggle_item(int i) {
+    app.item_cursor = i;
+    if (!app.loaded || app.extra_before.item[i] == LOCKED) return;
+    uint8_t *now = &app.extra_after.item[i];
+    if (*now == 1 && app.extra_before.item[i] == 1 && !item_removable(i, &app.extra_before)) {
+        message("Cannot remove", "Unequip this item in the game first, in both child and adult form. "
+                "The everyday tunics cannot be removed.");
+        return;
+    }
+    *now = !*now;
+}
+
+static void toggle_flag(int c) {
+    app.flag_cursor = c;
+    int i = category_first(app.category) + c;
+    if (app.loaded && app.extra_before.flag[i] != LOCKED) app.extra_after.flag[i] ^= 1;
+}
+
+static void set_category(int c) {
+    app.category = (c + CATEGORY_COUNT) % CATEGORY_COUNT;
+    app.flag_cursor = 0;
+}
+
+static void set_group(int g) {
+    app.group = (g + GROUP_COUNT + 1) % (GROUP_COUNT + 1);
+    app.goal_page = 0;
+}
+
+/* Moves one page in whichever list the tab shows, wrapping around. */
+static void turn_page(int dir) {
+    int *cursor, size, per;
+    if (app.tab == TAB_INVENTORY) { cursor = &app.item_cursor; size = ITEM_COUNT; per = ITEMS_PER_PAGE; }
+    else if (app.tab == TAB_PROGRESS) {
+        cursor = &app.flag_cursor; size = category_size(app.category); per = FLAGS_PER_PAGE;
+    } else {
+        int list[GOAL_COUNT], n = goal_list(&app, list);
+        int pages = n ? (n + GOALS_PER_PAGE - 1) / GOALS_PER_PAGE : 1;
+        app.goal_page = (app.goal_page + dir + pages) % pages;
+        return;
+    }
+    int pages = (size + per - 1) / per;
+    *cursor = (*cursor / per + dir + pages) % pages * per;
 }
 
 static void set_tab(int t) {
@@ -225,6 +271,33 @@ static void press(u64 k) {
     else if (app.tab == TAB_OVERVIEW) {
         if (k & HidNpadButton_AnyLeft) next_slot(-1);
         if (k & HidNpadButton_AnyRight) next_slot(1);
+    } else if (app.tab == TAB_CHECKLIST) {
+        if (k & HidNpadButton_AnyLeft) set_group(app.group - 1);
+        if (k & HidNpadButton_AnyRight) set_group(app.group + 1);
+        if (k & (HidNpadButton_ZL | HidNpadButton_AnyUp)) turn_page(-1);
+        if (k & (HidNpadButton_ZR | HidNpadButton_AnyDown)) turn_page(1);
+        if (k & HidNpadButton_Y) { app.incomplete_only = !app.incomplete_only; app.goal_page = 0; }
+    } else if (app.tab == TAB_INVENTORY) {
+        int step = (k & HidNpadButton_AnyLeft) ? -1 : (k & HidNpadButton_AnyRight) ? 1 :
+                   (k & HidNpadButton_AnyUp) ? -3 : (k & HidNpadButton_AnyDown) ? 3 : 0;
+        app.item_cursor = (app.item_cursor + step + ITEM_COUNT) % ITEM_COUNT;
+        if (k & HidNpadButton_ZL) turn_page(-1);
+        if (k & HidNpadButton_ZR) turn_page(1);
+        if (k & HidNpadButton_Y) toggle_item(app.item_cursor);
+        if (k & HidNpadButton_X) app.extra_after.item[app.item_cursor] = app.extra_before.item[app.item_cursor];
+    } else if (app.tab == TAB_PROGRESS) {
+        int n = category_size(app.category);
+        if (k & HidNpadButton_AnyLeft) set_category(app.category - 1);
+        else if (k & HidNpadButton_AnyRight) set_category(app.category + 1);
+        else if (k & HidNpadButton_AnyUp) app.flag_cursor = (app.flag_cursor + n - 1) % n;
+        else if (k & HidNpadButton_AnyDown) app.flag_cursor = (app.flag_cursor + 1) % n;
+        if (k & HidNpadButton_ZL) turn_page(-1);
+        if (k & HidNpadButton_ZR) turn_page(1);
+        if (k & HidNpadButton_Y) toggle_flag(app.flag_cursor);
+        if (k & HidNpadButton_X) {
+            int i = category_first(app.category) + app.flag_cursor;
+            app.extra_after.flag[i] = app.extra_before.flag[i];
+        }
     } else {
         int first = tab_first(app.tab), n = tab_count(app.tab);
         if (k & HidNpadButton_AnyUp) app.cursor = first + (app.cursor - first + n - 1) % n;
@@ -246,6 +319,12 @@ static void tap(int x, int y) {
     Hit h = ui_hit(&app, x, y);
     switch (h.kind) {
     case HIT_TAB:    set_tab(h.arg); break;
+    case HIT_ITEM:   toggle_item(h.arg); break;
+    case HIT_FLAG:   toggle_flag(h.arg); break;
+    case HIT_GROUP:  set_group(h.arg); break;
+    case HIT_FILTER: app.incomplete_only = !app.incomplete_only; app.goal_page = 0; break;
+    case HIT_PAGE:   turn_page(h.arg); break;
+    case HIT_CATEGORY: set_category(app.category + h.arg); break;
     case HIT_SLOT:   if (h.arg != app.slot) leave(h.arg); break;
     case HIT_SAVE:   ask_save(); break;
     case HIT_SELECT: app.cursor = h.arg; break;

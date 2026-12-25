@@ -22,10 +22,15 @@ Before writing, the original files are copied to `/switch/oot-editor/backup/`.
 
 ## Included
 
-Overview with screenshot, rupees, hearts, max hearts, magic, ammo and other counts,
-small keys.
+Overview with screenshot, checklist, rupees, hearts, magic, adding and removing
+inventory items and equipment, supplies, small keys, progress (story) flags.
+
+Checklist: Left/Right category, Y missing only. Inventory and Progress: Y toggles,
+ZL/ZR pages. Equipped items must be unequipped in the game before removal.
 
 ## Not included
 
-Adding or removing items, bottles, bag and wallet upgrades, flags, language,
-checklist, ZIP export. Use the original editor for these.
+Bottles, bag and wallet upgrades, gauntlet selection, language, ZIP export.
+Use the original editor for these.
+
+To use your own icon, replace `icon.jpg` with a 256x256 JPEG and push.

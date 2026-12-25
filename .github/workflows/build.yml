@@ -20,7 +20,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
-          gh release create "v0.2.${{ github.run_number }}" oot-editor.nro LICENSE OFL.txt
+          gh release create "v0.3.${{ github.run_number }}" oot-editor.nro LICENSE OFL.txt
           --target "$GITHUB_SHA" --prerelease
-          --title "OOT Save Editor v0.2.${{ github.run_number }}"
+          --title "OOT Save Editor v0.3.${{ github.run_number }}"
           --notes "Switch 2 (kaiHEN) build. Not yet tested on a console: back up your save first."

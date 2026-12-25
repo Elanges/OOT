@@ -95,10 +95,31 @@ static void hearts(int x, int y, int value, int max) {
     }
 }
 
-int tab_first(Tab t) { return t == TAB_ITEMS ? F_SEEDS : t == TAB_KEYS ? F_KEY_WELL : F_RUPEES; }
+int tab_first(Tab t) { return t == TAB_SUPPLIES ? F_SEEDS : t == TAB_KEYS ? F_KEY_WELL : F_RUPEES; }
 int tab_count(Tab t) {
-    return t == TAB_STATS ? F_SEEDS : t == TAB_ITEMS ? F_KEY_WELL - F_SEEDS :
+    return t == TAB_STATS ? F_SEEDS : t == TAB_SUPPLIES ? F_KEY_WELL - F_SEEDS :
            t == TAB_KEYS ? F_COUNT - F_KEY_WELL : 0;
+}
+
+int app_changes(const App *a) {
+    int n = 0;
+    if (!a->loaded) return 0;
+    for (int i = 0; i < F_COUNT; i++) n += a->after.value[i] != a->before.value[i];
+    for (int i = 0; i < ITEM_COUNT; i++) n += a->extra_after.item[i] != a->extra_before.item[i];
+    for (int i = 0; i < FLAG_COUNT; i++) n += a->extra_after.flag[i] != a->extra_before.flag[i];
+    return n;
+}
+
+int goal_list(const App *a, int out[GOAL_COUNT]) {
+    int n = 0;
+    for (int i = 0; i < GOAL_COUNT; i++) {
+        int value = 0, max = 1;
+        if (a->group && goal_group(i) != a->group - 1) continue;
+        bool known = goal_value(i, &a->after, &a->extra_after, &value, &max);
+        if (a->incomplete_only && known && value == max) continue;
+        out[n++] = i;
+    }
+    return n;
 }
 
 static void format(char *out, size_t n, int f, int v) {
@@ -168,6 +189,108 @@ static void overview(const App *a) {
     else text(894, 402, FONT_BODY, MUTED, "No screenshot");
 }
 
+/* "< label >" pager. */
+static void pager(int x, int y, int page, int pages) {
+    char s[32];
+    snprintf(s, sizeof s, "Page %d / %d", page + 1, pages);
+    button(x, y, 60, 40, "<", false, HIT_PAGE, -1);
+    text(x + 76, y + 6, FONT_BODY, TEXT, s);
+    button(x + 236, y, 60, 40, ">", false, HIT_PAGE, 1);
+}
+
+/* Text cut to fit a width. */
+static void clipped(int x, int y, int w, int font, uint32_t c, const char *s) {
+    char buf[128];
+    snprintf(buf, sizeof buf, "%s", s);
+    for (size_t n = strlen(buf); n > 3 && text_width(font, buf) > w; n--)
+        snprintf(buf + n - 3, 4, "..");
+    text(x, y, font, c, buf);
+}
+
+static void inventory(const App *a) {
+    static const char *kinds[] = { "Equipment", "Items", "Key items" };
+    int page = a->item_cursor / ITEMS_PER_PAGE;
+    int pages = (ITEM_COUNT + ITEMS_PER_PAGE - 1) / ITEMS_PER_PAGE;
+    text(72, 196, FONT_BODY, GOLD, kinds[item_kind(a->item_cursor)]);
+    text(300, 200, FONT_SMALL, MUTED, "Tap or press Y to add or remove");
+    pager(912, 190, page, pages);
+    for (int n = 0; n < ITEMS_PER_PAGE; n++) {
+        int i = page * ITEMS_PER_PAGE + n;
+        if (i >= ITEM_COUNT) break;
+        int x = 72 + (n % 3) * 382, y = 244 + (n / 3) * 59;
+        int now = a->extra_after.item[i];
+        bool sel = i == a->item_cursor, changed = now != a->extra_before.item[i];
+        panel(x, y, 372, 52, 12, now == 1 ? HEADER : BG, sel ? GOLD : EDGE, sel ? 3 : 1);
+        add_hit(x, y, 372, 52, HIT_ITEM, i);
+        clipped(x + 16, y + 12, 250, FONT_BODY, now == 1 ? TEXT : MUTED, item_title(i));
+        const char *tag = now == LOCKED ? "n/a" : now == 0 ? (changed ? "Remove" : "-") :
+            changed ? "Add" : a->extra_before.equipped[i] ? "Equipped" : "Owned";
+        text(x + 356 - text_width(FONT_SMALL, tag), y + 16, FONT_SMALL,
+             changed ? CHANGED : now == 1 ? GOLD : MUTED, tag);
+    }
+}
+
+static void checklist(const App *a) {
+    for (int c = 0; c <= GROUP_COUNT; c++) {
+        int x = 72 + (c % 4) * 286, y = 190 + (c / 4) * 70, done, total, percent;
+        goal_summary(c - 1, &a->after, &a->extra_after, &done, &total, &percent);
+        panel(x, y, 278, 64, 12, ROW, a->group == c ? GOLD : EDGE, a->group == c ? 3 : 1);
+        add_hit(x, y, 278, 64, HIT_GROUP, c);
+        clipped(x + 14, y + 8, 180, FONT_SMALL, a->group == c ? GOLD : TEXT,
+                c ? group_name(c - 1) : "All objectives");
+        char s[32];
+        snprintf(s, sizeof s, "%d%%", percent);
+        text(x + 264 - text_width(FONT_BODY, s), y + 6, FONT_BODY, TEXT, s);
+        snprintf(s, sizeof s, "%d of %d done", done, total);
+        text(x + 14, y + 30, FONT_SMALL, MUTED, s);
+        box(x + 14, y + 54, 250, 4, 1, EDGE);
+        if (percent) box(x + 14, y + 54, 250 * percent / 100, 4, 1, CHANGED);
+    }
+    int list[GOAL_COUNT], n = goal_list(a, list);
+    int pages = n ? (n + GOALS_PER_PAGE - 1) / GOALS_PER_PAGE : 1;
+    int page = a->goal_page < pages ? a->goal_page : pages - 1;
+    for (int k = 0; k < GOALS_PER_PAGE && page * GOALS_PER_PAGE + k < n; k++) {
+        int i = list[page * GOALS_PER_PAGE + k], value = 0, max = 1;
+        int x = 72 + (k / 8) * 574, y = 336 + (k % 8) * 34;
+        bool known = goal_value(i, &a->after, &a->extra_after, &value, &max);
+        clipped(x + 4, y + 5, 440, FONT_SMALL, TEXT, goal_label(i));
+        char s[32];
+        if (!known) snprintf(s, sizeof s, "n/a");
+        else if (value == max) snprintf(s, sizeof s, "Done");
+        else if (max > 1) snprintf(s, sizeof s, "%d / %d", value, max);
+        else snprintf(s, sizeof s, "Missing");
+        text(x + 556 - text_width(FONT_SMALL, s), y + 5, FONT_SMALL,
+             known && value == max ? CHANGED : MUTED, s);
+        box(x, y + 31, 562, 1, 0, EDGE);
+    }
+    if (!n) text(72, 350, FONT_BODY, CHANGED, "Everything here is done.");
+    button(72, 618, 260, 40, a->incomplete_only ? "Showing: missing" : "Showing: all", a->incomplete_only,
+           HIT_FILTER, 0);
+    pager(912, 618, page, pages);
+}
+
+static void progress_flags(const App *a) {
+    int first = category_first(a->category), n = category_size(a->category);
+    int page = a->flag_cursor / FLAGS_PER_PAGE, pages = (n + FLAGS_PER_PAGE - 1) / FLAGS_PER_PAGE;
+    char s[96];
+    button(72, 190, 60, 40, "<", false, HIT_CATEGORY, -1);
+    button(820, 190, 60, 40, ">", false, HIT_CATEGORY, 1);
+    snprintf(s, sizeof s, "%s  (%d of %d)", category_name(a->category), a->category + 1, CATEGORY_COUNT);
+    clipped(150, 196, 650, FONT_BODY, GOLD, s);
+    pager(912, 190, page, pages);
+    for (int k = 0; k < FLAGS_PER_PAGE && page * FLAGS_PER_PAGE + k < n; k++) {
+        int c = page * FLAGS_PER_PAGE + k, i = first + c, y = 240 + k * 42;
+        int now = a->extra_after.flag[i];
+        bool sel = c == a->flag_cursor, changed = now != a->extra_before.flag[i];
+        panel(72, y, 1136, 38, 8, ROW, sel ? GOLD : EDGE, sel ? 2 : 1);
+        add_hit(72, y, 1136, 38, HIT_FLAG, c);
+        clipped(88, y + 9, 1000, FONT_SMALL, changed ? CHANGED : TEXT, flag_name(i));
+        const char *tag = now == LOCKED ? "n/a" : now ? "ON" : "OFF";
+        text(1190 - text_width(FONT_BODY, tag), y + 4, FONT_BODY, now == 1 ? GOLD : MUTED, tag);
+    }
+    text(72, 628, FONT_SMALL, HEART, "Story flags can break progress if set wrongly. Keep a full save backup.");
+}
+
 void ui_draw(const App *a, uint32_t *pixels) {
     fb = pixels;
     nhits = 0;
@@ -178,23 +301,35 @@ void ui_draw(const App *a, uint32_t *pixels) {
     text(74, 44, FONT_TITLE, TEXT, "OOT SW2SE");
     text(1204 - text_width(FONT_SMALL, a->status), 50, FONT_SMALL, MUTED, a->status);
 
-    static const char *names[TAB_COUNT] = { "Overview", "Stats", "Items", "Keys" };
+    static const char *names[TAB_COUNT] = { "Overview", "Checklist", "Stats", "Inventory", "Supplies",
+                                            "Keys", "Progress" };
     for (int t = 0; t < TAB_COUNT; t++)
-        button(48 + t * 158, 116, 146, 48, names[t], a->tab == (Tab)t, HIT_TAB, t);
-    bool dirty = a->loaded && memcmp(a->before.value, a->after.value, sizeof a->before.value);
+        button(48 + t * 142, 116, 134, 48, names[t], a->tab == (Tab)t, HIT_TAB, t);
+    bool dirty = app_changes(a) > 0;
     button(1052, 116, 180, 48, dirty ? "Save *" : "Save", dirty, HIT_SAVE, 0);
 
     panel(48, 176, 1184, 492, 20, CARD, EDGE, 1);
+    static const char *const help[TAB_COUNT] = {
+        "L/R tabs    Left/Right slot    A save    + quit",
+        "L/R tabs    Left/Right category    ZL/ZR page    Y missing only    A save    + quit",
+        "L/R tabs    Up/Down select    Left/Right -/+1    ZL/ZR -/+10    Y max    X reset    A save    + quit",
+        "L/R tabs    D-pad move    Y add/remove    X reset    ZL/ZR page    A save    + quit",
+        "L/R tabs    Up/Down select    Left/Right -/+1    ZL/ZR -/+10    Y max    X reset    A save    + quit",
+        "L/R tabs    Up/Down select    Left/Right -/+1    Y max    X reset    A save    + quit",
+        "L/R tabs    Left/Right group    Up/Down select    ZL/ZR page    Y on/off    X reset    A save    + quit",
+    };
     if (a->tab == TAB_OVERVIEW) overview(a);
-    else if (a->loaded && a->tab == TAB_STATS)
+    else if (!a->loaded) {}
+    else if (a->tab == TAB_CHECKLIST) checklist(a);
+    else if (a->tab == TAB_INVENTORY) inventory(a);
+    else if (a->tab == TAB_PROGRESS) progress_flags(a);
+    else if (a->tab == TAB_STATS)
         for (int i = 0; i < tab_count(a->tab); i++) field_card(a, i, 72, 196 + i * 116, 1136, 104);
-    else if (a->loaded)
+    else
         for (int i = 0; i < tab_count(a->tab); i++)
             field_card(a, tab_first(a->tab) + i, 72 + (i % 2) * 574, 190 + (i / 2) * 95, 562, 86);
 
-    text(56, 682, FONT_SMALL, MUTED, a->tab == TAB_OVERVIEW
-         ? "L/R tabs    Left/Right slot    A save    + quit"
-         : "L/R tabs    Up/Down select    Left/Right -/+1    ZL/ZR -/+10    Y max    X reset    A save    + quit");
+    text(56, 682, FONT_SMALL, MUTED, help[a->tab]);
 
     if (a->dialog == DLG_NONE) return;
     for (int y = 0; y < SCREEN_H; y++)

@@ -13,13 +13,13 @@ static size_t find(const Save *s, uint32_t hash) {
         if (rd32(s->data + o) == hash) return o + 4;
     return 0;
 }
-static bool get(const Save *s, uint32_t hash, int *out) {
+bool save_get(const Save *s, uint32_t hash, int *out) {
     size_t o = find(s, hash);
     if (!o) return false;
     *out = (int32_t)rd32(s->data + o);
     return true;
 }
-static bool put(Save *s, uint32_t hash, int v) {
+bool save_put(Save *s, uint32_t hash, int v) {
     size_t o = find(s, hash);
     if (!o) return false;
     wr32(s->data + o, (uint32_t)v);
@@ -88,17 +88,17 @@ const char *values_read(const Save *p, const Save *c, Values *out) {
     if ((err = save_check(p)) || (err = save_check(c))) return err;
     memset(out, 0, sizeof *out);
     for (int f = 0; f < F_COUNT; f++) {
-        if (!get(p, info[f].progress, &out->value[f])) return "A required field is missing";
+        if (!save_get(p, info[f].progress, &out->value[f])) return "A required field is missing";
         if (info[f].caption && !find(c, info[f].caption)) return "A caption field is missing";
         out->max[f] = info[f].max;
-        if (info[f].capacity && !get(p, info[f].capacity, &out->max[f]))
+        if (info[f].capacity && !save_get(p, info[f].capacity, &out->max[f]))
             return "A capacity field is missing";
         if (out->value[f] < 0) return "Negative value in save";
     }
-    if (!get(p, 0xE0010A50u, &out->max[F_RUPEES]) || out->max[F_RUPEES] < 1)
+    if (!save_get(p, 0xE0010A50u, &out->max[F_RUPEES]) || out->max[F_RUPEES] < 1)
         return "No valid rupee limit";
     int max_magic;
-    if (!get(p, 0x12D63A97u, &max_magic) || max_magic < 0) return "No magic meter field";
+    if (!save_get(p, 0x12D63A97u, &max_magic) || max_magic < 0) return "No magic meter field";
     /* Older editor builds stored magic unscaled. Leave such saves alone. */
     out->locked[F_MAGIC] = max_magic == 24 || max_magic == 48;
     out->max[F_MAGIC] = out->locked[F_MAGIC] ? out->value[F_MAGIC] : max_magic;
@@ -120,20 +120,20 @@ const char *values_write(Save *p, Save *c, const Values *before, const Values *a
         int max = f == F_HEARTS ? after->value[F_MAX_HEARTS] : before->max[f];
         if (before->locked[f]) return "Field is locked for this save";
         if (v < 0 || v > max) return "Value out of range";
-        if (!put(p, info[f].progress, v)) return "A required field is missing";
-        if (info[f].caption && !put(c, info[f].caption, v)) return "A caption field is missing";
+        if (!save_put(p, info[f].progress, v)) return "A required field is missing";
+        if (info[f].caption && !save_put(c, info[f].caption, v)) return "A caption field is missing";
     }
     /* An owned item must also be marked as acquired, as the original editor does. */
     for (size_t i = 0; i < sizeof acquired_flags / sizeof acquired_flags[0]; i++) {
         int count, done;
-        if (!get(p, acquired_flags[i][0], &count) || count <= 0) continue;
+        if (!save_get(p, acquired_flags[i][0], &count) || count <= 0) continue;
         bool changed = false;
         for (int f = 0; f < F_COUNT; f++)
             if (info[f].progress == acquired_flags[i][0])
                 changed = after->value[f] != before->value[f];
-        if (!changed || !get(p, acquired_flags[i][1], &done) || done) continue;
-        put(p, acquired_flags[i][1], 1);
-        if (acquired_flags[i][2]) put(p, acquired_flags[i][2], 1);
+        if (!changed || !save_get(p, acquired_flags[i][1], &done) || done) continue;
+        save_put(p, acquired_flags[i][1], 1);
+        if (acquired_flags[i][2]) save_put(p, acquired_flags[i][2], 1);
     }
     return NULL;
 }
@@ -143,7 +143,7 @@ static const uint32_t rewards[] = { 0x5CE254A6, 0x692D57CB, 0x235C7D9A, 0x204D20
 
 static int get_or(const Save *s, uint32_t hash, int fallback) {
     int v;
-    return get(s, hash, &v) ? v : fallback;
+    return save_get(s, hash, &v) ? v : fallback;
 }
 
 void slot_info(const Save *p, const Save *c, SlotInfo *out) {
