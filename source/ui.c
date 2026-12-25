@@ -107,6 +107,7 @@ int app_changes(const App *a) {
     for (int i = 0; i < F_COUNT; i++) n += a->after.value[i] != a->before.value[i];
     for (int i = 0; i < ITEM_COUNT; i++) n += a->extra_after.item[i] != a->extra_before.item[i];
     for (int i = 0; i < FLAG_COUNT; i++) n += a->extra_after.flag[i] != a->extra_before.flag[i];
+    for (int i = 0; i < GEAR_COUNT; i++) n += a->gear_after.value[i] != a->gear_before.value[i];
     return n;
 }
 
@@ -136,7 +137,7 @@ static void field_card(const App *a, int f, int x, int y, int w, int h) {
     int mid = y + h / 2;
     char now[16], max[16], line[48];
     format(now, sizeof now, f, a->after.value[f]);
-    format(max, sizeof max, f, f == F_HEARTS ? a->after.value[F_MAX_HEARTS] : a->before.max[f]);
+    format(max, sizeof max, f, f == F_HEARTS ? a->after.value[F_MAX_HEARTS] : a->after.max[f]);
     text(x + 20, mid - 30, FONT_BODY, sel ? GOLD : TEXT, field_name(f));
     if (locked) snprintf(line, sizeof line, "%s  (locked)", now);
     else snprintf(line, sizeof line, "%s / %s", now, max);
@@ -291,6 +292,35 @@ static void progress_flags(const App *a) {
     text(72, 628, FONT_SMALL, HEART, "Story flags can break progress if set wrongly. Keep a full save backup.");
 }
 
+static void gear_tab(const App *a) {
+    for (int i = 0; i < GEAR_COUNT; i++) {
+        int y = 186 + i * 53;
+        bool sel = a->gear_cursor == i, changed = a->gear_after.value[i] != a->gear_before.value[i];
+        panel(72, y, 1136, 49, 10, ROW, sel ? GOLD : EDGE, sel ? 3 : 1);
+        add_hit(72, y, 1136, 49, HIT_GEAR, i);
+        text(92, y + 10, FONT_BODY, sel ? GOLD : TEXT, gear_name(i));
+        char s[48];
+        gear_text(&a->gear_after, i, s, sizeof s);
+        text(510 - text_width(FONT_BODY, s) / 2, y + 10, FONT_BODY, changed ? CHANGED : TEXT, s);
+        if (!a->gear_before.locked[i]) {
+            button(310, y + 5, 52, 39, "<", false, HIT_GEAR_PREV, i);
+            button(660, y + 5, 52, 39, ">", false, HIT_GEAR_NEXT, i);
+        }
+        const char *note = "";
+        char held[128] = "";
+        if (i == GEAR_BOTTLES && !a->gear_before.locked[i]) {
+            size_t n = 0;
+            for (int b = 0; b < 5; b++)
+                if (a->gear_before.bottle_owned[b] && n < sizeof held)
+                    n += snprintf(held + n, sizeof held - n, "%s%s", n ? ", " : "",
+                                  bottle_content_name(a->gear_before.bottle_content[b]));
+            note = a->gear_after.value[i] < a->gear_before.value[i] ? "Removed bottles lose their contents" : held;
+        } else if (i == GEAR_GAUNTLETS) note = "Add them in Inventory first";
+        else if (i == GEAR_LANGUAGE) note = "Applies to every slot";
+        clipped(734, y + 15, 460, FONT_SMALL, MUTED, note);
+    }
+}
+
 void ui_draw(const App *a, uint32_t *pixels) {
     fb = pixels;
     nhits = 0;
@@ -299,30 +329,33 @@ void ui_draw(const App *a, uint32_t *pixels) {
     panel(48, 14, 1184, 90, 20, HEADER, EDGE, 1);
     text(76, 22, FONT_SMALL, GOLD, "NINTENDO SWITCH 2");
     text(74, 44, FONT_TITLE, TEXT, "OOT SW2SE");
-    text(1204 - text_width(FONT_SMALL, a->status), 50, FONT_SMALL, MUTED, a->status);
+    text(1204 - text_width(FONT_SMALL, a->status), 78, FONT_SMALL, MUTED, a->status);
 
     static const char *names[TAB_COUNT] = { "Overview", "Checklist", "Stats", "Inventory", "Supplies",
-                                            "Keys", "Progress" };
+                                            "Keys", "Progress", "Gear" };
     for (int t = 0; t < TAB_COUNT; t++)
-        button(48 + t * 142, 116, 134, 48, names[t], a->tab == (Tab)t, HIT_TAB, t);
+        button(48 + t * 149, 116, 141, 48, names[t], a->tab == (Tab)t, HIT_TAB, t);
     bool dirty = app_changes(a) > 0;
-    button(1052, 116, 180, 48, dirty ? "Save *" : "Save", dirty, HIT_SAVE, 0);
+    button(852, 28, 180, 46, "Export ZIP", false, HIT_EXPORT, 0);
+    button(1044, 28, 160, 46, dirty ? "Save *" : "Save", dirty, HIT_SAVE, 0);
 
     panel(48, 176, 1184, 492, 20, CARD, EDGE, 1);
     static const char *const help[TAB_COUNT] = {
-        "L/R tabs    Left/Right slot    A save    + quit",
+        "L/R tabs    Left/Right slot    A save    - export ZIP    + quit",
         "L/R tabs    Left/Right category    ZL/ZR page    Y missing only    A save    + quit",
         "L/R tabs    Up/Down select    Left/Right -/+1    ZL/ZR -/+10    Y max    X reset    A save    + quit",
         "L/R tabs    D-pad move    Y add/remove    X reset    ZL/ZR page    A save    + quit",
         "L/R tabs    Up/Down select    Left/Right -/+1    ZL/ZR -/+10    Y max    X reset    A save    + quit",
         "L/R tabs    Up/Down select    Left/Right -/+1    Y max    X reset    A save    + quit",
         "L/R tabs    Left/Right group    Up/Down select    ZL/ZR page    Y on/off    X reset    A save    + quit",
+        "L/R tabs    Up/Down select    Left/Right change    X reset    A save    - export ZIP    + quit",
     };
     if (a->tab == TAB_OVERVIEW) overview(a);
     else if (!a->loaded) {}
     else if (a->tab == TAB_CHECKLIST) checklist(a);
     else if (a->tab == TAB_INVENTORY) inventory(a);
     else if (a->tab == TAB_PROGRESS) progress_flags(a);
+    else if (a->tab == TAB_GEAR) gear_tab(a);
     else if (a->tab == TAB_STATS)
         for (int i = 0; i < tab_count(a->tab); i++) field_card(a, i, 72, 196 + i * 116, 1136, 104);
     else

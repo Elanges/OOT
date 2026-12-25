@@ -17,6 +17,12 @@ void extras_read(const Save *progress, Extras *out);
 /* Call after values_write. Returns NULL on success, otherwise the reason. */
 const char *extras_write(Save *progress, const Extras *before, const Extras *after);
 
+/* Sets the acquired flags for a newly owned stock; false on a flag conflict. */
+bool extras_register(Save *progress, uint32_t stock, const Extras *before, const Extras *after);
+/* Records a pending ownership change for the checklist. */
+void goal_stock(Extras *extras, uint32_t stock, bool owned);
+
+uint32_t item_hash(int i);
 const char *item_title(int i);
 int item_kind(int i);                 /* 0 equipment, 1 item, 2 key item */
 bool item_removable(int i, const Extras *before);

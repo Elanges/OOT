@@ -7,6 +7,7 @@
 #include <switch.h>
 #include "save.h"
 #include "ui.h"
+#include "zip.h"
 
 #define TITLE_ID 0x0400486024DEC000ULL
 #define SAVE_DEV "save"
@@ -14,6 +15,9 @@
 
 static App app;
 static Save progress, caption;   /* the loaded slot */
+static Save option;              /* profile-wide; may be absent */
+#define OPTION_PATH SAVE_DEV ":/option.sav"
+#define EXPORT_DIR "sdmc:/switch/oot-editor/export"
 static AccountUid uids[ACC_USER_LIST_SIZE];
 static s32 users, user = -1;
 static bool mounted, quit;
@@ -56,7 +60,10 @@ static bool backup(char *dir, size_t len) {
     snprintf(path, sizeof path, "%s/progress.sav", dir);
     if (!store(path, "wb", &progress)) return false;
     snprintf(path, sizeof path, "%s/caption.sav", dir);
-    return store(path, "wb", &caption);
+    if (!store(path, "wb", &caption)) return false;
+    if (!option.data) return true;
+    snprintf(path, sizeof path, "%s/option.sav", dir);
+    return store(path, "wb", &option);
 }
 
 static void paths(int slot, char *p, char *c, size_t n) {
@@ -76,6 +83,8 @@ static void open_slot(int slot) {
     free(progress.data);
     free(caption.data);
     progress = caption = (Save){0};
+    free(option.data);
+    option = (Save){0};
     app.slot = slot;
     app.loaded = app.has_thumb = false;
     const char *err = "Cannot read this slot";
@@ -88,6 +97,9 @@ static void open_slot(int slot) {
     app.after = app.before;
     extras_read(&progress, &app.extra_before);
     app.extra_after = app.extra_before;
+    if (!load(OPTION_PATH, &option, CAPTION_HEADER)) option = (Save){0};
+    gear_read(&progress, option.data ? &option : NULL, &app.gear_before);
+    app.gear_after = app.gear_before;
     app.loaded = true;
     size_t n;
     const uint8_t *jpeg = caption_jpeg(&caption, &n);
@@ -125,22 +137,51 @@ static void offer_user(void) {
     message("No save opened", "Is the game's save on this console? Press + to quit.");
 }
 
+static bool copy_save(const Save *from, Save *to) {
+    *to = *from;
+    if (!from->data) return true;
+    to->data = malloc(from->size);
+    if (to->data) memcpy(to->data, from->data, from->size);
+    return to->data != NULL;
+}
+
+/* Applies the pending edits to copies, leaving the loaded files untouched. */
+static const char *build(Save *p, Save *c, Save *o) {
+    *p = *c = *o = (Save){0};
+    if (!copy_save(&progress, p) || !copy_save(&caption, c) || !copy_save(&option, o))
+        return "Out of memory";
+    const char *err = values_write(p, c, &app.before, &app.after);
+    if (!err) err = gear_write(p, o->data ? o : NULL, &app.gear_before, &app.gear_after,
+                               &app.extra_before, &app.extra_after);
+    if (!err) err = extras_write(p, &app.extra_before, &app.extra_after);
+    return err;
+}
+
+static bool language_changed(void) {
+    return app.gear_after.value[GEAR_LANGUAGE] != app.gear_before.value[GEAR_LANGUAGE];
+}
+
 static void write_save(void) {
     char dir[192], pp[64], cp[64];
-    if (!backup(dir, sizeof dir)) {
-        message("Not saved", "The backup to the SD card failed, so the save was not touched.");
-        return;
+    Save p, c, o;
+    const char *err = build(&p, &c, &o);
+    if (!err && !backup(dir, sizeof dir)) err = "The backup to the SD card failed, so the save was not touched.";
+    if (!err) {
+        paths(app.slot, pp, cp, sizeof pp);
+        if (!store(pp, "r+b", &p) || !store(cp, "r+b", &c) ||
+            (language_changed() && !store(OPTION_PATH, "r+b", &o))) err = "Write failed";
+        if (!err && R_FAILED(fsdevCommitDevice(SAVE_DEV))) err = "Commit failed";
+        if (err) {
+            /* Remounting drops uncommitted writes. */
+            fsdevUnmountDevice(SAVE_DEV);
+            mounted = R_SUCCEEDED(fsdevMountSaveData(SAVE_DEV, TITLE_ID, uids[user]));
+            open_slot(app.slot);
+        }
     }
-    paths(app.slot, pp, cp, sizeof pp);
-    const char *err = values_write(&progress, &caption, &app.before, &app.after);
-    if (!err) err = extras_write(&progress, &app.extra_before, &app.extra_after);
-    if (!err && (!store(pp, "r+b", &progress) || !store(cp, "r+b", &caption))) err = "Write failed";
-    if (!err && R_FAILED(fsdevCommitDevice(SAVE_DEV))) err = "Commit failed";
+    free(p.data);
+    free(c.data);
+    free(o.data);
     if (err) {
-        /* Remounting drops uncommitted writes. */
-        fsdevUnmountDevice(SAVE_DEV);
-        mounted = R_SUCCEEDED(fsdevMountSaveData(SAVE_DEV, TITLE_ID, uids[user]));
-        open_slot(app.slot);
         message("Not saved", err);
         return;
     }
@@ -149,6 +190,32 @@ static void write_save(void) {
     char body[sizeof app.message];
     snprintf(body, sizeof body, "Backup of the old files: %.150s", dir);
     message("Saved", body);
+}
+
+/* Writes the slot, with any pending edits, to a ZIP. The game save is not changed. */
+static void export_zip(void) {
+    if (!app.loaded) return;
+    Save p, c, o;
+    const char *err = build(&p, &c, &o);
+    char path[192], stamp[32], pn[32], cn[32];
+    time_t now = time(NULL);
+    struct tm when = *localtime(&now);
+    strftime(stamp, sizeof stamp, "%Y%m%d_%H%M%S", &when);
+    snprintf(path, sizeof path, EXPORT_DIR "/slot_%02d_%s.zip", app.slot, stamp);
+    snprintf(pn, sizeof pn, "slot_%02d/progress.sav", app.slot);
+    snprintf(cn, sizeof cn, "slot_%02d/caption.sav", app.slot);
+    if (!err) {
+        ZipEntry entries[3] = { { pn, p.data, p.size }, { cn, c.data, c.size }, { "option.sav", o.data, o.size } };
+        mkdir("sdmc:/switch", 0777);
+        mkdir("sdmc:/switch/oot-editor", 0777);
+        mkdir(EXPORT_DIR, 0777);
+        if (zip_write(path, entries, language_changed() ? 3 : 2, &when)) err = "Could not write the SD card.";
+    }
+    free(p.data);
+    free(c.data);
+    free(o.data);
+    if (err) message("Not exported", err);
+    else message("Exported", path);
 }
 
 static bool dirty(void) { return app_changes(&app) > 0; }
@@ -176,7 +243,7 @@ static void ask_save(void) {
 static void change(int f, int delta, bool max) {
     if (!app.loaded || app.before.locked[f]) return;
     int step = f == F_MAX_HEARTS ? 4 : field_step(f);
-    int top = f == F_HEARTS ? app.after.value[F_MAX_HEARTS] : app.before.max[f];
+    int top = f == F_HEARTS ? app.after.value[F_MAX_HEARTS] : app.after.max[f];
     int low = f == F_MAX_HEARTS ? 12 : 0;
     long v = max ? top : app.after.value[f] + (long)delta * step;
     if (v > top) v = top;
@@ -184,6 +251,12 @@ static void change(int f, int delta, bool max) {
     app.after.value[f] = v;
     if (app.after.value[F_HEARTS] > app.after.value[F_MAX_HEARTS])
         app.after.value[F_HEARTS] = app.after.value[F_MAX_HEARTS];
+}
+
+/* Keeps limits, amounts and the checklist in step with the gear choices. */
+static void sync_gear(void) {
+    gear_apply(&app.gear_before, &app.gear_after, &app.before, &app.after,
+               &app.extra_before, &app.extra_after);
 }
 
 static void toggle_item(int i) {
@@ -196,6 +269,8 @@ static void toggle_item(int i) {
         return;
     }
     *now = !*now;
+    app.gear_after.value[GEAR_GAUNTLETS] = 0;
+    sync_gear();
 }
 
 static void toggle_flag(int c) {
@@ -228,6 +303,13 @@ static void turn_page(int dir) {
     }
     int pages = (size + per - 1) / per;
     *cursor = (*cursor / per + dir + pages) % pages * per;
+}
+
+static void change_gear(int row, int dir) {
+    app.gear_cursor = row;
+    if (!app.loaded) return;
+    gear_step(&app.gear_before, &app.gear_after, &app.extra_after, row, dir);
+    sync_gear();
 }
 
 static void set_tab(int t) {
@@ -266,11 +348,21 @@ static void press(u64 k) {
     }
     if (k & HidNpadButton_Plus) leave(-1);
     else if (k & HidNpadButton_A) ask_save();
+    else if (k & HidNpadButton_Minus) export_zip();
     else if (k & HidNpadButton_L) set_tab(app.tab - 1);
     else if (k & HidNpadButton_R) set_tab(app.tab + 1);
     else if (app.tab == TAB_OVERVIEW) {
         if (k & HidNpadButton_AnyLeft) next_slot(-1);
         if (k & HidNpadButton_AnyRight) next_slot(1);
+    } else if (app.tab == TAB_GEAR) {
+        if (k & HidNpadButton_AnyUp) app.gear_cursor = (app.gear_cursor + GEAR_COUNT - 1) % GEAR_COUNT;
+        if (k & HidNpadButton_AnyDown) app.gear_cursor = (app.gear_cursor + 1) % GEAR_COUNT;
+        if (k & HidNpadButton_AnyLeft) change_gear(app.gear_cursor, -1);
+        if (k & HidNpadButton_AnyRight) change_gear(app.gear_cursor, 1);
+        if ((k & HidNpadButton_X) && app.loaded) {
+            app.gear_after.value[app.gear_cursor] = app.gear_before.value[app.gear_cursor];
+            sync_gear();
+        }
     } else if (app.tab == TAB_CHECKLIST) {
         if (k & HidNpadButton_AnyLeft) set_group(app.group - 1);
         if (k & HidNpadButton_AnyRight) set_group(app.group + 1);
@@ -284,7 +376,10 @@ static void press(u64 k) {
         if (k & HidNpadButton_ZL) turn_page(-1);
         if (k & HidNpadButton_ZR) turn_page(1);
         if (k & HidNpadButton_Y) toggle_item(app.item_cursor);
-        if (k & HidNpadButton_X) app.extra_after.item[app.item_cursor] = app.extra_before.item[app.item_cursor];
+        if (k & HidNpadButton_X) {
+            app.extra_after.item[app.item_cursor] = app.extra_before.item[app.item_cursor];
+            app.gear_after.value[GEAR_GAUNTLETS] = 0;
+        }
     } else if (app.tab == TAB_PROGRESS) {
         int n = category_size(app.category);
         if (k & HidNpadButton_AnyLeft) set_category(app.category - 1);
@@ -327,6 +422,10 @@ static void tap(int x, int y) {
     case HIT_CATEGORY: set_category(app.category + h.arg); break;
     case HIT_SLOT:   if (h.arg != app.slot) leave(h.arg); break;
     case HIT_SAVE:   ask_save(); break;
+    case HIT_EXPORT: export_zip(); break;
+    case HIT_GEAR:   app.gear_cursor = h.arg; break;
+    case HIT_GEAR_PREV: change_gear(h.arg, -1); break;
+    case HIT_GEAR_NEXT: change_gear(h.arg, 1); break;
     case HIT_SELECT: app.cursor = h.arg; break;
     case HIT_MINUS:  app.cursor = h.arg; change(h.arg, -1, false); break;
     case HIT_PLUS:   app.cursor = h.arg; change(h.arg, 1, false); break;
@@ -390,6 +489,7 @@ int main(void) {
 
     free(progress.data);
     free(caption.data);
+    free(option.data);
     if (mounted) fsdevUnmountDevice(SAVE_DEV);
     if (account) accountExit();
     framebufferClose(&fb);

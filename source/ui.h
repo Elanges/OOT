@@ -1,7 +1,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
-#include "edits.h"
+#include "gear.h"
 
 #define SCREEN_W 1280
 #define SCREEN_H 720
@@ -9,7 +9,7 @@
 #define THUMB_H 270
 
 typedef enum { TAB_OVERVIEW, TAB_CHECKLIST, TAB_STATS, TAB_INVENTORY, TAB_SUPPLIES, TAB_KEYS,
-    TAB_PROGRESS, TAB_COUNT } Tab;
+    TAB_PROGRESS, TAB_GEAR, TAB_COUNT } Tab;
 
 #define ITEMS_PER_PAGE 21
 #define GOALS_PER_PAGE 16
@@ -19,7 +19,7 @@ typedef enum { DLG_NONE, DLG_MESSAGE, DLG_SAVE, DLG_DISCARD, DLG_USER } Dialog;
 /* What a tap means. */
 typedef enum { HIT_NONE, HIT_TAB, HIT_SLOT, HIT_SAVE, HIT_SELECT, HIT_MINUS, HIT_PLUS,
     HIT_MAX, HIT_OK, HIT_CANCEL, HIT_ITEM, HIT_GROUP, HIT_FILTER, HIT_PAGE, HIT_CATEGORY,
-    HIT_FLAG } HitKind;
+    HIT_FLAG, HIT_EXPORT, HIT_GEAR_PREV, HIT_GEAR_NEXT, HIT_GEAR } HitKind;
 typedef struct { HitKind kind; int arg; } Hit;
 
 typedef struct {
@@ -30,6 +30,8 @@ typedef struct {
     int slot, newest, cursor;
     Values before, after;
     Extras extra_before, extra_after;
+    Gear gear_before, gear_after;
+    int gear_cursor;
     int item_cursor;
     int group, goal_page;       /* group: 0 all, otherwise 1 + checklist group */
     bool incomplete_only;

@@ -28,9 +28,13 @@ inventory items and equipment, supplies, small keys, progress (story) flags.
 Checklist: Left/Right category, Y missing only. Inventory and Progress: Y toggles,
 ZL/ZR pages. Equipped items must be unequipped in the game before removal.
 
+The Gear tab sets the wallet, bag sizes, bottle count, worn gauntlets and voice
+language. Export ZIP (or the - button) writes the slot with pending edits to
+`/switch/oot-editor/export/` without changing the game save. The ZIP holds the
+save files only, with no backup manifest.
+
 ## Not included
 
-Bottles, bag and wallet upgrades, gauntlet selection, language, ZIP export.
-Use the original editor for these.
+Changing what is inside a bottle. The original editor does not do this either.
 
 To use your own icon, replace `icon.jpg` with a 256x256 JPEG and push.

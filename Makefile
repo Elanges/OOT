@@ -15,13 +15,13 @@ export TOPDIR  := $(CURDIR)
 export OUTPUT  := $(CURDIR)/$(TARGET)
 export VPATH   := $(CURDIR)/source
 export DEPSDIR := $(CURDIR)/$(BUILD)
-export OFILES  := main.o save.o edits.o ui.o
+export OFILES  := main.o save.o edits.o gear.o zip.o ui.o
 export LD      := $(CC)
 export INCLUDE := -I$(CURDIR)/source -I$(LIBNX)/include -I$(PORTLIBS)/include
 export LIBPATHS := -L$(PORTLIBS)/lib -L$(LIBNX)/lib
 export APP_TITLE := OOT Save Editor
 export APP_AUTHOR := Port of OOT SW2SE by Traiver and contributors
-export APP_VERSION := 0.3.0
+export APP_VERSION := 0.4.0
 export NROFLAGS = --nacp=$(OUTPUT).nacp --icon=$(TOPDIR)/icon.jpg
 
 .PHONY: all clean

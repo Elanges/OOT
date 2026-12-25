@@ -117,7 +117,7 @@ const char *values_write(Save *p, Save *c, const Values *before, const Values *a
     for (int f = 0; f < F_COUNT; f++) {
         int v = after->value[f];
         if (v == before->value[f]) continue;
-        int max = f == F_HEARTS ? after->value[F_MAX_HEARTS] : before->max[f];
+        int max = f == F_HEARTS ? after->value[F_MAX_HEARTS] : after->max[f];
         if (before->locked[f]) return "Field is locked for this save";
         if (v < 0 || v > max) return "Value out of range";
         if (!save_put(p, info[f].progress, v)) return "A required field is missing";

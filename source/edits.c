@@ -59,6 +59,29 @@ void extras_read(const Save *p, Extras *out) {
     out->magic_level = m == 24 || m == 48 ? m : m / 10;
 }
 
+bool extras_register(Save *p, uint32_t stock, const Extras *before, const Extras *after) {
+    for (int r = 0; r < REG_COUNT; r++) {
+        int done;
+        if (reg_table[r].stock != stock) continue;
+        if (!save_get(p, reg_table[r].acquired, &done) || done) continue;
+        uint32_t both[2] = { reg_table[r].acquired, reg_table[r].related };
+        for (int k = 0; k < 2; k++) {
+            if (!both[k]) continue;
+            int f = flag_index(both[k]);
+            if (f >= 0 && after->flag[f] != before->flag[f] && after->flag[f] == 0) return false;
+            save_put(p, both[k], 1);
+        }
+    }
+    return true;
+}
+
+void goal_stock(Extras *e, uint32_t stock, bool owned) {
+    for (int i = 0; i < GOAL_COUNT; i++)
+        if (goal_table[i].kind == G_STOCK && goal_table[i].ref == stock) e->goal[i] = owned;
+}
+
+uint32_t item_hash(int i) { return item_table[i].hash; }
+
 const char *extras_write(Save *p, const Extras *before, const Extras *after) {
     for (int i = 0; i < ITEM_COUNT; i++) {
         if (after->item[i] == before->item[i]) continue;
@@ -66,23 +89,10 @@ const char *extras_write(Save *p, const Extras *before, const Extras *after) {
         if (!after->item[i] && !item_removable(i, before)) return "Unequip an item before removing it";
         if (!save_put(p, item_table[i].hash, after->item[i])) return "An item field is missing";
     }
-    /* Mark added items as acquired, unless the same patch switches that flag off. */
-    for (int i = 0; i < ITEM_COUNT; i++) {
-        if (after->item[i] != 1 || before->item[i] == 1) continue;
-        for (int r = 0; r < REG_COUNT; r++) {
-            int done;
-            if (reg_table[r].stock != item_table[i].hash) continue;
-            if (!save_get(p, reg_table[r].acquired, &done) || done) continue;
-            uint32_t both[2] = { reg_table[r].acquired, reg_table[r].related };
-            for (int k = 0; k < 2; k++) {
-                if (!both[k]) continue;
-                int f = flag_index(both[k]);
-                if (f >= 0 && after->flag[f] != before->flag[f] && after->flag[f] == 0)
-                    return "An added item conflicts with a flag you switched off";
-                save_put(p, both[k], 1);
-            }
-        }
-    }
+    for (int i = 0; i < ITEM_COUNT; i++)
+        if (after->item[i] == 1 && before->item[i] != 1 &&
+            !extras_register(p, item_table[i].hash, before, after))
+            return "An added item conflicts with a flag you switched off";
     for (int i = 0; i < FLAG_COUNT; i++) {
         if (after->flag[i] == before->flag[i]) continue;
         if (before->flag[i] == LOCKED || after->flag[i] > 1) return "This flag cannot be edited";
