@@ -60,7 +60,7 @@ SECTIONS
   .note.gnu.build-id : { *(.note.gnu.build-id) } :rodata
 
   . = ALIGN(0x1000);
-  /* Read-write data.
+  /* Read-write data. */
   .data : { *(.data .data.*) } :data
   .data.rel.ro : { *(.data.rel.ro .data.rel.ro.*) } :data
   .got : { *(.got.plt) *(.got) } :data
