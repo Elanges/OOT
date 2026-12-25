@@ -10,17 +10,31 @@ jobs:
       - name: Build the Switch 2 devkit image
         run: docker build -t ounce-devkit https://github.com/ouncebrew/ounce-devkit.git
       - name: Compile
-        run: docker run --rm -v "$PWD:/build/oot" -w /build/oot ounce-devkit sh -c "dkp-pacman -Sy --noconfirm switch-libjpeg-turbo && make"
+        run: docker run --rm -v "$PWD:/build/oot" -w /build/oot ounce-devkit sh -c "dkp-pacman -Sy --noconfirm switch-libjpeg-turbo && make && make -C cheat/hearts"
+      - name: Check and pack the hearts module
+        run: |
+          docker run --rm -v "$PWD:/build/oot" -w /build/oot/cheat/hearts ounce-devkit sh -c '
+            P=$DEVKITPRO/devkitA64/bin/aarch64-none-elf-
+            ${P}readelf -lW build/hearts.elf
+            ${P}readelf -dW build/hearts.elf
+            echo "Undefined symbols:"; ${P}nm -u build/hearts.elf
+            test -z "$(${P}nm -u build/hearts.elf)"
+            test "$(head -c 4 build/subsdk9)" = NSO0'
+          dir=sdcard/kaihen/contents/0400486024DEC000/exefs
+          mkdir -p "$dir" && cp cheat/hearts/build/subsdk9 "$dir/"
+          (cd sdcard && zip -r ../oot-infinite-hearts.zip kaihen)
       - uses: actions/upload-artifact@v4
         with:
           name: oot-editor-nro
-          path: oot-editor.nro
+          path: |
+            oot-editor.nro
+            oot-infinite-hearts.zip
       - name: Publish a release
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
-          gh release create "v0.4.${{ github.run_number }}" oot-editor.nro LICENSE OFL.txt
+          gh release create "v0.4.${{ github.run_number }}" oot-editor.nro oot-infinite-hearts.zip LICENSE OFL.txt
           --target "$GITHUB_SHA" --prerelease
           --title "OOT Save Editor v0.4.${{ github.run_number }}"
-          --notes "Switch 2 (kaiHEN) build. Not yet tested on a console: back up your save first."
+          --notes "Switch 2 (kaiHEN) build. oot-infinite-hearts.zip is experimental, for game version 131072 only; see cheat/hearts/README.md. Back up your save first."

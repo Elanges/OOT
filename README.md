@@ -38,3 +38,7 @@ save files only, with no backup manifest.
 Changing what is inside a bottle. The original editor does not do this either.
 
 To use your own icon, replace `icon.jpg` with a 256x256 JPEG and push.
+
+## Infinite hearts (experimental)
+
+A separate in-game module for kaiHEN: see [cheat/hearts](cheat/hearts/README.md).
